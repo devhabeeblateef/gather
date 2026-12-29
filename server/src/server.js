@@ -1,9 +1,12 @@
 const express = require("express");
-const cors = require("cors");
 const dotenv = require("dotenv");
-const eventRoutes = require("./routes/eventRoutes");
-
 dotenv.config();
+const cors = require("cors");
+
+const eventRoutes = require("./routes/eventRoutes");
+const { checkDatabaseConnection } = require("./config/db");
+const errorHandler = require("./middleware/errorMiddleware");
+
 
 const app = express();
 
@@ -17,11 +20,24 @@ app.get("/api/health", (req, res) => {
     });
 });
 
+
 app.use("/api/events", eventRoutes);
 
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 3000;
 
-app.listen( PORT, () => {
-    console.log(`Gather API is running on port ${PORT}`);
-});
+async function startServer() {
+    try{
+        await checkDatabaseConnection();
+
+        app.listen(PORT, () => {
+        console.log(`Gather API is running on port ${PORT}`)});
+    }
+    catch(error){
+        console.error("Failed to start the server:", error.message);
+    }
+}
+
+startServer();
+
