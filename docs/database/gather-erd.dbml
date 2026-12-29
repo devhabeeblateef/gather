@@ -1,0 +1,463 @@
+
+Project Gather {
+  database_type: 'MySQL'
+  Note: 'Gather event networking platform. Actual database: gather.'
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+Enum auth_provider {
+  local
+  google
+  github
+}
+
+Enum event_visibility {
+  public
+  private
+}
+
+Enum event_type {
+  physical
+  virtual
+  hybrid
+}
+
+Enum event_status {
+  draft
+  scheduled
+  ongoing
+  completed
+  cancelled
+}
+
+Enum staff_role {
+  co_host
+  moderator
+}
+
+Enum invitation_status {
+  pending
+  accepted
+  declined
+  revoked
+  expired
+}
+
+Enum participation_status {
+  confirmed
+  waitlisted
+  left
+  removed
+}
+
+Enum waitlist_offer_status {
+  pending
+  accepted
+  declined
+  expired
+  cancelled
+}
+
+// ==========================================
+// 1. IDENTITY & AUTHENTICATION
+// ==========================================
+
+Table identities {
+  id bigint unsigned [pk, increment]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Central identity shared by registered users and guests.'
+}
+
+Table profiles {
+  id bigint unsigned [pk, increment]
+  identity_id bigint unsigned [not null, unique]
+  display_name varchar(100) [not null]
+  occupation varchar(150)
+  bio text
+  location varchar(150)
+  avatar_url varchar(500)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Global profile. Used as the default for event-specific profiles.'
+}
+
+Table accounts {
+  id bigint unsigned [pk, increment]
+  identity_id bigint unsigned [not null, unique]
+  is_active boolean [not null, default: true]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Registered account linked to an identity. Guests do not require accounts.'
+}
+
+Table account_providers {
+  id bigint unsigned [pk, increment]
+  account_id bigint unsigned [not null]
+  provider auth_provider [not null]
+  provider_subject varchar(255) [not null]
+  password_hash varchar(255)
+  email_verified_at timestamp
+  linked_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (provider, provider_subject) [unique, name: 'uq_provider_subject']
+    (account_id, provider) [unique, name: 'uq_account_provider']
+  }
+
+  Note: 'Supports local, Google and GitHub authentication for one account.'
+}
+
+Table auth_sessions {
+  id bigint unsigned [pk, increment]
+  account_id bigint unsigned [not null]
+  refresh_token_hash char(64) [not null, unique]
+  expires_at timestamp [not null]
+  revoked_at timestamp
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    account_id [name: 'idx_auth_sessions_account']
+    expires_at [name: 'idx_auth_sessions_expiry']
+  }
+
+  Note: 'Revocable refresh-token sessions for registered accounts.'
+}
+
+Table guest_sessions {
+  id bigint unsigned [pk, increment]
+  identity_id bigint unsigned [not null]
+  session_token_hash char(64) [not null, unique]
+  expires_at timestamp [not null]
+  revoked_at timestamp
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    identity_id [name: 'idx_guest_sessions_identity']
+    expires_at [name: 'idx_guest_sessions_expiry']
+  }
+
+  Note: 'Separate authentication mechanism for guest identities.'
+}
+
+// ==========================================
+// 2. EVENTS & EVENT MANAGEMENT
+// ==========================================
+
+Table events {
+  id bigint unsigned [pk, increment]
+  owner_identity_id bigint unsigned [not null]
+  title varchar(200) [not null]
+  description text
+  visibility event_visibility [not null]
+  event_type event_type [not null]
+  location varchar(255)
+  meeting_url varchar(500)
+  starts_at timestamp [not null]
+  ends_at timestamp [not null]
+  capacity int unsigned [not null]
+  status event_status [not null, default: 'draft']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    owner_identity_id [name: 'idx_events_owner']
+    status [name: 'idx_events_status']
+    starts_at [name: 'idx_events_start']
+    (visibility, status) [name: 'idx_events_visibility_status']
+  }
+
+  checks {
+    `capacity > 0`
+    `ends_at > starts_at`
+  }
+
+  Note: 'Event owner is an identity. Capacity includes owner, staff and confirmed attendees, counting each identity once.'
+}
+
+Table event_staff {
+  id bigint unsigned [pk, increment]
+  event_id bigint unsigned [not null]
+  identity_id bigint unsigned [not null]
+  staff_role staff_role [not null]
+  assigned_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (event_id, identity_id) [unique, name: 'uq_event_staff']
+    identity_id [name: 'idx_event_staff_identity']
+  }
+
+  Note: 'Co-hosts and moderators assigned to an event.'
+}
+
+Table invitations {
+  id bigint unsigned [pk, increment]
+  event_id bigint unsigned [not null]
+  intended_identity_id bigint unsigned
+  recipient_email varchar(255)
+  recipient_phone varchar(30)
+  token_hash char(64) [not null, unique]
+  status invitation_status [not null, default: 'pending']
+  expires_at timestamp [not null]
+  accepted_at timestamp
+  revoked_at timestamp
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    event_id [name: 'idx_invitations_event']
+    intended_identity_id [name: 'idx_invitations_identity']
+    recipient_email [name: 'idx_invitations_email']
+    recipient_phone [name: 'idx_invitations_phone']
+  }
+
+  checks {
+    `intended_identity_id IS NOT NULL OR recipient_email IS NOT NULL OR recipient_phone IS NOT NULL`
+  }
+
+  Note: 'Private event invitations are bound to an intended recipient and verified before acceptance.'
+}
+
+// ==========================================
+// 3. EVENT PARTICIPATION
+// ==========================================
+
+Table participations {
+  id bigint unsigned [pk, increment]
+  event_id bigint unsigned [not null]
+  identity_id bigint unsigned [not null]
+  status participation_status [not null]
+  joined_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  left_at timestamp
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (event_id, identity_id) [unique, name: 'uq_event_participation']
+    (event_id, status) [name: 'idx_participation_event_status']
+    identity_id [name: 'idx_participation_identity']
+  }
+
+  Note: 'Connects an identity to an event. Existing participation is reactivated when a person rejoins.'
+}
+
+Table participation_profiles {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null, unique]
+  display_name varchar(100)
+  occupation varchar(150)
+  bio text
+  location varchar(150)
+  avatar_url varchar(500)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Hybrid event-specific profile. NULL fields inherit their values from the global profile.'
+}
+
+// ==========================================
+// 4. SKILLS
+// ==========================================
+
+Table skills {
+  id bigint unsigned [pk, increment]
+  name varchar(100) [not null, unique]
+}
+
+Table profile_skills {
+  id bigint unsigned [pk, increment]
+  profile_id bigint unsigned [not null]
+  skill_id bigint unsigned [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (profile_id, skill_id) [unique, name: 'uq_profile_skill']
+    skill_id [name: 'idx_profile_skills_skill']
+  }
+
+  Note: 'Skills attached to a global profile.'
+}
+
+Table participation_skills {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null]
+  skill_id bigint unsigned [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (participation_id, skill_id) [unique, name: 'uq_participation_skill']
+    skill_id [name: 'idx_participation_skills_skill']
+  }
+
+  Note: 'Additional event-specific skills.'
+}
+
+Table participation_skill_overrides {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null]
+  profile_skill_id bigint unsigned [not null]
+  is_visible boolean [not null, default: true]
+
+  indexes {
+    (participation_id, profile_skill_id) [unique, name: 'uq_participation_skill_override']
+  }
+
+  Note: 'Controls visibility of individual global profile skills within an event.'
+}
+
+// ==========================================
+// 5. SOCIAL LINKS
+// ==========================================
+
+Table profile_social_links {
+  id bigint unsigned [pk, increment]
+  profile_id bigint unsigned [not null]
+  platform varchar(50) [not null]
+  url varchar(500) [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    profile_id [name: 'idx_profile_social_links_profile']
+  }
+
+  Note: 'Social links attached to a global profile.'
+}
+
+Table participation_social_links {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null]
+  platform varchar(50) [not null]
+  url varchar(500) [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    participation_id [name: 'idx_participation_social_links']
+  }
+
+  Note: 'Additional social links for a specific event.'
+}
+
+Table participation_social_link_overrides {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null]
+  profile_social_link_id bigint unsigned [not null]
+  is_visible boolean [not null, default: true]
+
+  indexes {
+    (participation_id, profile_social_link_id) [unique, name: 'uq_participation_social_override']
+  }
+
+  Note: 'Controls visibility of individual global social links within an event.'
+}
+
+// ==========================================
+// 6. WAITLIST & CHECK-IN
+// ==========================================
+
+Table waitlist_offers {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null]
+  status waitlist_offer_status [not null, default: 'pending']
+  offered_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  expires_at timestamp [not null]
+  responded_at timestamp
+
+  indexes {
+    participation_id [name: 'idx_waitlist_participation']
+    (status, expires_at) [name: 'idx_waitlist_status_expiry']
+  }
+
+  Note: 'Time-limited offers to waitlisted participants.'
+}
+
+Table event_check_ins {
+  id bigint unsigned [pk, increment]
+  participation_id bigint unsigned [not null, unique]
+  checked_in_by bigint unsigned
+  checked_in_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    checked_in_by [name: 'idx_check_ins_checked_by']
+  }
+
+  Note: 'One check-in record per event participation.'
+}
+
+// ==========================================
+// 7. AUDIT LOGGING
+// ==========================================
+
+Table audit_logs {
+  id bigint unsigned [pk, increment]
+  identity_id bigint unsigned
+  event_id bigint unsigned
+  action varchar(100) [not null]
+  details json
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    identity_id [name: 'idx_audit_identity']
+    event_id [name: 'idx_audit_event']
+    action [name: 'idx_audit_action']
+    created_at [name: 'idx_audit_created']
+  }
+
+  Note: 'Records important actions performed within Gather.'
+}
+
+// ==========================================
+// RELATIONSHIPS — 28 FOREIGN KEYS
+// ==========================================
+
+// Identity relationships
+Ref fk_profiles_identity: profiles.identity_id - identities.id
+Ref fk_accounts_identity: accounts.identity_id - identities.id
+Ref fk_guest_sessions_identity: guest_sessions.identity_id > identities.id
+
+// Account relationships
+Ref fk_account_providers_account: account_providers.account_id > accounts.id
+Ref fk_auth_sessions_account: auth_sessions.account_id > accounts.id
+
+// Event relationships
+Ref fk_events_owner: events.owner_identity_id > identities.id
+Ref fk_event_staff_event: event_staff.event_id > events.id
+Ref fk_event_staff_identity: event_staff.identity_id > identities.id
+
+// Invitation relationships
+Ref fk_invitations_event: invitations.event_id > events.id
+Ref fk_invitee_identity: invitations.intended_identity_id > identities.id
+
+// Participation relationships
+Ref fk_participations_event: participations.event_id > events.id
+Ref fk_participations_identity: participations.identity_id > identities.id
+Ref fk_participation_profiles_participation: participation_profiles.participation_id - participations.id
+
+// Skills relationships
+Ref fk_profile_skills_profile: profile_skills.profile_id > profiles.id
+Ref fk_profile_skills_skill: profile_skills.skill_id > skills.id
+Ref fk_participation_skills_participation: participation_skills.participation_id > participations.id
+Ref fk_participation_skills_skill: participation_skills.skill_id > skills.id
+Ref fk_skill_overrides_participation: participation_skill_overrides.participation_id > participations.id
+Ref fk_skill_overrides_profile_skill: participation_skill_overrides.profile_skill_id > profile_skills.id
+
+// Social link relationships
+Ref fk_profile_social_links_profile: profile_social_links.profile_id > profiles.id
+Ref fk_participation_social_links_participation: participation_social_links.participation_id > participations.id
+Ref fk_social_overrides_participation: participation_social_link_overrides.participation_id > participations.id
+Ref fk_social_overrides_profile_link: participation_social_link_overrides.profile_social_link_id > profile_social_links.id
+
+// Waitlist relationships
+Ref fk_waitlist_offers_participation: waitlist_offers.participation_id > participations.id
+
+// Check-in relationships
+Ref fk_check_ins_participation: event_check_ins.participation_id - participations.id
+Ref fk_check_ins_identity: event_check_ins.checked_in_by > identities.id
+
+// Audit relationships
+Ref fk_audit_identity: audit_logs.identity_id > identities.id
+Ref fk_audit_event: audit_logs.event_id > events.id
