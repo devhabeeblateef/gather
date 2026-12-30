@@ -3,9 +3,8 @@ function errorHandler(err, req, res, next){
         return next(err);
     }
 
-    console.error(err);
-
     const statusCode = err.statusCode || 500;
+    if (statusCode >= 500) console.error(err);
 
     res.status(statusCode).json({
         success: false,

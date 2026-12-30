@@ -24,11 +24,30 @@ function mapEvent(row){
 async function getAllEvents(){
     const query = `
     SELECT * FROM events
-    WHERE status != 'deleted'
+    WHERE status IN ('scheduled','ongoing','completed')
+      AND visibility = 'public'
 `;
 
     const [rows] = await pool.execute(query);
 
+    return rows.map(mapEvent);
+}
+
+async function getMineEvents(identityId){
+    const [rows]=await pool.execute(
+        `SELECT DISTINCT e.*
+         FROM events e
+         LEFT JOIN event_staff s ON s.event_id=e.id
+         LEFT JOIN participations p ON p.event_id=e.id
+         WHERE e.status!='deleted'
+           AND (
+             e.owner_identity_id=?
+             OR s.identity_id=?
+             OR (p.identity_id=? AND p.status IN ('confirmed','waitlisted'))
+           )
+         ORDER BY e.starts_at DESC`,
+        [identityId,identityId,identityId]
+    );
     return rows.map(mapEvent);
 }
 
@@ -55,11 +74,13 @@ async function createEvent(eventData){
         startsAt,
         endsAt,
         capacity,
+        status,
     } = eventData;
+    const eventStatus=status || "draft";
     
     const query = 
-       `INSERT INTO events (owner_identity_id, title, description, visibility, event_type, location, meeting_url, starts_at, ends_at, capacity)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+       `INSERT INTO events (owner_identity_id, title, description, visibility, event_type, location, meeting_url, starts_at, ends_at, capacity, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
     const [result] = await pool.execute(query, [
         ownerIdentityId,
@@ -71,7 +92,8 @@ async function createEvent(eventData){
         meetingUrl,
         startsAt,
         endsAt,
-        capacity
+        capacity,
+        eventStatus
     ]);
 
     const [rows] = await pool.execute(
@@ -91,7 +113,9 @@ async function updateEvent(eventId, updates){
         location: "location",
         meetingUrl: "meeting_url",
         startsAt: "starts_at",
-        endsAt: "ends_at"
+        endsAt: "ends_at",
+        capacity:"capacity",
+        status:"status"
     };
 
     const keys = Object.keys(updates);
@@ -147,4 +171,4 @@ async function getEventByIdIncludingDeleted(eventId) {
 }
 
 
-module.exports = {createEvent, getEventById, getAllEvents, updateEvent, deleteEvent, getEventByIdIncludingDeleted};
+module.exports = {createEvent, getEventById, getAllEvents, getMineEvents, updateEvent, deleteEvent, getEventByIdIncludingDeleted};
