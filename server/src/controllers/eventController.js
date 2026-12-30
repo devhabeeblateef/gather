@@ -2,12 +2,15 @@ const {
        createEvent: createEventService,
        getEventById: getEventByIdService,
        getAllEvents: getAllEventsService,
+       getMineEvents: getMineEventsService,
        updateEvent: updateEventService,
        deleteEvent: deleteEventService,
        getEventByIdIncludingDeleted: getEventByIdIncludingDeletedService
 } = require("../services/eventService"); 
 
 const AppError = require("../utils/AppError");
+const crypto=require("crypto");
+const {pool}=require("../config/db");
 
 const deleteEvent = async (req, res) => {
     const eventId = req.params.eventId;
@@ -67,7 +70,10 @@ const updateEvent = async (req, res) => {
         "location",
         "meetingUrl",
         "startsAt",
-        "endsAt"
+        "endsAt",
+        "capacity",
+        "status",
+        "published"
     ];
 
     const invalidEntries = objKeys.some(
@@ -155,6 +161,26 @@ const updateEvent = async (req, res) => {
 
             updates[key] = date;
         }
+
+        if (key === "capacity") {
+            const numericCapacity = Number(req.body.capacity);
+            if (!Number.isInteger(numericCapacity) || numericCapacity <= 0) {
+                throw new AppError("Please provide a valid capacity",400);
+            }
+            updates.capacity=numericCapacity;
+        }
+
+        if (key === "published") {
+            updates.status=req.body.published ? "scheduled" : "draft";
+            delete updates.published;
+        }
+
+        if (key === "status") {
+            if(!["draft","scheduled","ongoing","completed","cancelled"].includes(req.body.status)){
+                throw new AppError("Please provide a valid event status",400);
+            }
+            updates.status=req.body.status;
+        }
     });
 
     // Compare the resulting start and end dates
@@ -192,10 +218,12 @@ const createEvent = async (req, res) => {
         meetingUrl,
         startsAt,
         endsAt,
-        capacity
+        capacity,
+        published,
+        status
      } = req.body || {};
 
-     const ownerIdentityId = 1; // Placeholder for the owner identity ID, replace with actual logic to get the authenticated user's ID
+     const ownerIdentityId = req.user.identityId
 
     // Data Sanitization and Validation
     const numericCapacity = Number(capacity);
@@ -227,6 +255,15 @@ const createEvent = async (req, res) => {
         throw new AppError("Please provide valid event details", 400);
     };
 
+    if (
+        (published !== undefined && typeof published !== "boolean") ||
+        (status !== undefined && !["draft","scheduled","ongoing","completed","cancelled"].includes(status))
+    ){
+        throw new AppError("Please provide a valid event publication status",400);
+    }
+
+    const eventStatus=status || (published===true ? "scheduled" : "draft");
+
 
     const startDate = new Date(startsAt);
     const endDate = new Date(endsAt);
@@ -250,7 +287,8 @@ const createEvent = async (req, res) => {
         meetingUrl: meetingUrl ?? null,
         startsAt: startDate,
         endsAt: endDate,
-        capacity: numericCapacity
+        capacity: numericCapacity,
+        status:eventStatus
     });
 
 
@@ -274,6 +312,54 @@ const getEventById = async (req, res) => {
     if (!event){
         throw new AppError("Event not found", 404);
     }
+    if(event.status==="draft"){
+        const identityId=req.user?.identityId;
+        let canViewDraft=false;
+        if(identityId){
+            const [owner]=await pool.execute(
+                "SELECT id FROM events WHERE id=? AND owner_identity_id=? LIMIT 1",
+                [eventId,identityId]
+            );
+            if(owner[0]) canViewDraft=true;
+            if(!canViewDraft){
+                const [staff]=await pool.execute(
+                    "SELECT id FROM event_staff WHERE event_id=? AND identity_id=? LIMIT 1",
+                    [eventId,identityId]
+                );
+                if(staff[0]) canViewDraft=true;
+            }
+        }
+        if(!canViewDraft) throw new AppError("This event is not published",404);
+    }
+    if(event.visibility==="private"){
+        const identityId=req.user?.identityId;
+        let allowed=false;
+        if(identityId){
+            const [owner]=await pool.execute(
+                "SELECT id FROM events WHERE id=? AND owner_identity_id=? LIMIT 1",
+                [eventId,identityId]
+            );
+            if(owner[0]) allowed=true;
+            if(!allowed){
+                const [staff]=await pool.execute(
+                    "SELECT id FROM event_staff WHERE event_id=? AND identity_id=? LIMIT 1",
+                    [eventId,identityId]
+                );
+                if(staff[0]) allowed=true;
+            }
+        }
+        const token=req.query?.token;
+        if(!allowed&&token){
+            const hash=crypto.createHash("sha256").update(token).digest("hex");
+            const [invite]=await pool.execute(
+                `SELECT id FROM invitations WHERE event_id=? AND token_hash=? AND status='pending'
+                 AND expires_at>CURRENT_TIMESTAMP LIMIT 1`,
+                [eventId,hash]
+            );
+            if(invite[0]) allowed=true;
+        }
+        if(!allowed) throw new AppError("This event is private",403);
+    }
 
 
     return res.status(200).json({
@@ -291,4 +377,9 @@ const getAllEvents = async (req, res) => {
     });
 }
 
-module.exports = { createEvent, getEventById, getAllEvents, updateEvent, deleteEvent };
+const getMineEvents = async (req,res) => {
+    const events=await getMineEventsService(req.user.identityId);
+    return res.status(200).json({success:true,events});
+};
+
+module.exports = { createEvent, getEventById, getAllEvents, getMineEvents, updateEvent, deleteEvent };

@@ -1,6 +1,7 @@
 const {registerUser: registerUserService, 
        loginUser: loginUserService,
-       refreshUser: refreshUserService
+       refreshUser: refreshUserService,
+       logoutUser: logoutUserService
 } = require("../services/authService");
 const AppError = require("../utils/AppError");
 async function registerUser(req, res){
@@ -12,7 +13,10 @@ async function registerUser(req, res){
         typeof password !== "string" ||
         !displayName.trim() ||
         !email.trim() ||
-        !password
+        !password ||
+        displayName.trim().length > 100 ||
+        password.length < 8 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     ){
         throw new AppError("Please provide a valid name, email and password", 400);
     }
@@ -97,8 +101,27 @@ async function refreshUser(req, res){
     });
 }
 
+async function logoutUser(req, res){
+    const rawRefreshToken = req.cookies?.refreshToken;
+
+    await logoutUserService(rawRefreshToken);
+
+    res.clearCookie("refreshToken", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: 'lax',
+        path: "/api/auth"
+    });
+
+    return res.status(200).json({
+        success: true,
+        message: "Logout successful"
+    });
+}
+
 module.exports = {
     registerUser,
     loginUser,
-    refreshUser
+    refreshUser,
+    logoutUser
 }

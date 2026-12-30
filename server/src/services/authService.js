@@ -271,8 +271,29 @@ async function refreshUser(rawRefreshToken){
     }
 }
 
+async function logoutUser(rawRefreshToken){
+    if(
+        typeof rawRefreshToken !== "string" ||
+        !rawRefreshToken
+    ){
+        return;
+    }
+
+    const refreshTokenHash = hashRefreshToken(rawRefreshToken);
+
+    await pool.execute(
+        `
+            UPDATE auth_sessions
+            SET revoked_at = CURRENT_TIMESTAMP 
+            WHERE refresh_token_hash = ?
+            AND revoked_at IS NULL 
+        `, [refreshTokenHash]
+    );
+}
+
 module.exports = {
     registerUser,
     loginUser,
-    refreshUser
+    refreshUser,
+    logoutUser
 }
